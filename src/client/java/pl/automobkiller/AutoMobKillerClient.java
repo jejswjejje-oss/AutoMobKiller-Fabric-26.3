@@ -227,8 +227,11 @@ public final class AutoMobKillerClient implements ClientModInitializer {
 
             if (wanderGoal == null) {
                 stopMovement(client);
-                player.setYRot(player.getYRot()
-                        + (client.hasSingleplayerServer() ? 10.0F : 70.0F));
+                if (client.hasSingleplayerServer()) {
+                    player.setYRot(player.getYRot() + 10.0F);
+                } else {
+                    player.setYRot(player.getYRot() + 6.5F + (random.nextFloat() - 0.5F) * 3.0F);
+                }
                 return;
             }
         }
@@ -533,27 +536,40 @@ public final class AutoMobKillerClient implements ClientModInitializer {
     }
 
     // Zwraca, o ile stopni w poziomie postac nie patrzy jeszcze na cel
-    private static float aimAt(Minecraft client, LocalPlayer player, Vec3 point) {
+    private float aimAt(Minecraft client, LocalPlayer player, Vec3 point) {
         Vec3 delta = point.subtract(player.getEyePosition());
         double horizontal = Math.sqrt(delta.x * delta.x + delta.z * delta.z);
 
         float yaw = (float) (Math.toDegrees(Math.atan2(delta.z, delta.x)) - 90.0);
         float pitch = (float) -Math.toDegrees(Math.atan2(delta.y, horizontal));
         float yawDiff = Mth.wrapDegrees(yaw - player.getYRot());
-        float pitchDiff = pitch - player.getXRot();
+        float pitchDiff = Mth.clamp(pitch - player.getXRot(), -90.0F, 90.0F);
 
-        // Plynny obrot tylko w singleplayerze
         if (client.hasSingleplayerServer()) {
             float stepYaw = Mth.clamp(yawDiff * 0.45F, -20.0F, 20.0F);
             player.setYRot(player.getYRot() + stepYaw);
-            player.setXRot(player.getXRot()
-                    + Mth.clamp(pitchDiff * 0.35F, -10.0F, 10.0F));
+            player.setXRot(Mth.clamp(player.getXRot()
+                    + Mth.clamp(pitchDiff * 0.35F, -10.0F, 10.0F), -90.0F, 90.0F));
             return Math.abs(yawDiff - stepYaw);
         }
 
-        player.setYRot(player.getYRot() + yawDiff);
-        player.setXRot(pitch);
-        return 0.0F;
+        // Multiplayer: plynny obrot z limitem predkosci i lekkim szumem
+        float factorYaw = Math.abs(yawDiff) > 45.0F ? 0.22F : 0.36F;
+        float maxStepYaw = Math.abs(yawDiff) > 90.0F ? 18.0F : 13.5F;
+        float jitterYaw = (random.nextFloat() - 0.5F) * (Math.abs(yawDiff) > 5.0F ? 1.8F : 0.35F);
+        float stepYaw = Mth.clamp(yawDiff * factorYaw + jitterYaw, -maxStepYaw, maxStepYaw);
+
+        float factorPitch = 0.28F;
+        float jitterPitch = (random.nextFloat() - 0.5F) * (Math.abs(pitchDiff) > 4.0F ? 1.1F : 0.2F);
+        float stepPitch = Mth.clamp(pitchDiff * factorPitch + jitterPitch, -7.5F, 7.5F);
+
+        float nextYaw = player.getYRot() + stepYaw;
+        float nextPitch = Mth.clamp(player.getXRot() + stepPitch, -90.0F, 90.0F);
+
+        player.setYRot(nextYaw);
+        player.setXRot(nextPitch);
+
+        return Math.abs(Mth.wrapDegrees(yaw - nextYaw));
     }
 
     private static void message(Minecraft client, String text) {
