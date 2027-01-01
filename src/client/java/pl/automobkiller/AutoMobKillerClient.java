@@ -99,7 +99,7 @@ public final class AutoMobKillerClient implements ClientModInitializer {
             return;
         }
 
-        if (client.screen != null) {
+        if (client.gui.screen() != null) {
             releaseControls(client);
             return;
         }
