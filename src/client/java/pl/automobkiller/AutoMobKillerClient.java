@@ -59,6 +59,7 @@ public final class AutoMobKillerClient implements ClientModInitializer {
     private int eatCooldownTicks;
     private int stuckTicks;
     private Vec3 stuckPos = Vec3.ZERO;
+    private boolean stuckInitialized;
 
     private record Node(BlockPos pos, int cost, double score) {}
 
@@ -199,12 +200,15 @@ public final class AutoMobKillerClient implements ClientModInitializer {
     private Mob findTarget(Level level, LocalPlayer player) {
         ignored.values().removeIf(until -> until <= ticks);
 
+        double searchRangeSqr = SEARCH_RANGE * SEARCH_RANGE;
+
         return level.getEntitiesOfClass(
                         Mob.class,
                         player.getBoundingBox().inflate(SEARCH_RANGE),
                         mob -> mob.isAlive()
                                 && mob instanceof Enemy
                                 && !mob.isAlliedTo(player)
+                                && mob.distanceToSqr(player) <= searchRangeSqr
                                 && !ignored.containsKey(mob.getId()))
                 .stream()
                 .min(Comparator.comparingDouble(mob -> score(player, mob)))
@@ -248,7 +252,10 @@ public final class AutoMobKillerClient implements ClientModInitializer {
         Mob threat = level.getEntitiesOfClass(
                         Mob.class,
                         player.getBoundingBox().inflate(12.0),
-                        mob -> mob.isAlive() && mob instanceof Enemy && !mob.isAlliedTo(player))
+                        mob -> mob.isAlive()
+                                && mob instanceof Enemy
+                                && !mob.isAlliedTo(player)
+                                && mob.distanceToSqr(player) <= 12.0 * 12.0)
                 .stream()
                 .min(Comparator.comparingDouble(player::distanceTo))
                 .orElse(null);
@@ -386,10 +393,17 @@ public final class AutoMobKillerClient implements ClientModInitializer {
 
     private boolean navigate(Minecraft client, LocalPlayer player, Level level,
                              BlockPos goal, boolean sprint) {
+        if (!stuckInitialized) {
+            stuckPos = player.position();
+            stuckTicks = 0;
+            stuckInitialized = true;
+        }
+
         if (++stuckTicks >= 60) {
             boolean stuck = player.position().distanceToSqr(stuckPos) < 1.0;
             stuckTicks = 0;
             stuckPos = player.position();
+
             if (stuck) {
                 return false;
             }
@@ -583,6 +597,7 @@ public final class AutoMobKillerClient implements ClientModInitializer {
         pathIndex = 0;
         repathTimer = 0;
         stuckTicks = 0;
+        stuckInitialized = false;
     }
 
     private void reset() {
