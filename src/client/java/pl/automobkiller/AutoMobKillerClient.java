@@ -14,7 +14,6 @@ import net.minecraft.core.Direction;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
-import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.item.ItemStack;
@@ -47,6 +46,8 @@ public final class AutoMobKillerClient implements ClientModInitializer {
     private int repathTimer;
     private int failedPaths;
     private int ticks;
+    private int lastClickTick;
+    private int attacks;
     private final Map<Integer, Integer> ignored = new HashMap<>();
 
     private record Node(BlockPos pos, int cost, double score) {}
@@ -95,7 +96,6 @@ public final class AutoMobKillerClient implements ClientModInitializer {
             return;
         }
 
-        // Triggerbot dziala zawsze, gdy celownik jest na mobie
         triggerBot(client, player);
 
         Level level = client.level;
@@ -128,7 +128,7 @@ public final class AutoMobKillerClient implements ClientModInitializer {
         }
     }
 
-    // TRIGGERBOT
+    // TRIGGERBOT: naciska klawisz ataku, gdy celownik jest na mobie
 
     private void triggerBot(Minecraft client, LocalPlayer player) {
         if (!(client.hitResult instanceof EntityHitResult hit)
@@ -139,13 +139,13 @@ public final class AutoMobKillerClient implements ClientModInitializer {
             return;
         }
 
-        if (player.getAttackStrengthScale(0.0F) < 1.0F) {
+        if (player.getAttackStrengthScale(0.0F) < 1.0F || ticks - lastClickTick < 3) {
             return;
         }
 
-        client.gameMode.attack(player, mob);
-        player.swing(InteractionHand.MAIN_HAND,
-                player.getMainHandItem().getAttackAnimation(), false);
+        KeyMapping.click(KeyMappingHelper.getBoundKeyOf(client.options.keyAttack));
+        lastClickTick = ticks;
+        message(client, "Atak #" + (++attacks));
     }
 
     private Mob findTarget(Level level, LocalPlayer player) {
@@ -386,6 +386,7 @@ public final class AutoMobKillerClient implements ClientModInitializer {
         ignored.clear();
         repathTimer = 0;
         failedPaths = 0;
+        attacks = 0;
         eating = false;
     }
 
