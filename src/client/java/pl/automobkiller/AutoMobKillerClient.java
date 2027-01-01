@@ -22,6 +22,7 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.VoxelShape;
 
@@ -71,7 +72,6 @@ public final class AutoMobKillerClient implements ClientModInitializer {
             message(client, "AutoMobKiller: " + (enabled ? "WLACZONY" : "WYLACZONY"));
         }
 
-        // Gdy bot jest wylaczony, nie dotykamy klawiszy gracza
         if (!enabled) {
             return;
         }
@@ -95,6 +95,9 @@ public final class AutoMobKillerClient implements ClientModInitializer {
             return;
         }
 
+        // Triggerbot dziala zawsze, gdy celownik jest na mobie
+        triggerBot(client, player);
+
         Level level = client.level;
 
         if (target == null || !target.isAlive() || target.distanceTo(player) > SEARCH_RANGE + 4) {
@@ -116,10 +119,33 @@ public final class AutoMobKillerClient implements ClientModInitializer {
             failedPaths = 0;
             repathTimer = 0;
             path.clear();
-            fight(client, player);
+            stopMovement(client);
+            client.options.keyJump.setDown(false);
+            selectWeapon(player);
+            aimAt(player, target.position().add(0.0, target.getBbHeight() * 0.55, 0.0));
         } else {
             walk(client, player, level);
         }
+    }
+
+    // TRIGGERBOT
+
+    private void triggerBot(Minecraft client, LocalPlayer player) {
+        if (!(client.hitResult instanceof EntityHitResult hit)
+                || !(hit.getEntity() instanceof Mob mob)
+                || !(mob instanceof Enemy)
+                || !mob.isAlive()
+                || mob.isAlliedTo(player)) {
+            return;
+        }
+
+        if (player.getAttackStrengthScale(0.0F) < 1.0F) {
+            return;
+        }
+
+        client.gameMode.attack(player, mob);
+        player.swing(InteractionHand.MAIN_HAND,
+                player.getMainHandItem().getAttackAnimation(), false);
     }
 
     private Mob findTarget(Level level, LocalPlayer player) {
@@ -175,36 +201,6 @@ public final class AutoMobKillerClient implements ClientModInitializer {
                 && !stack.is(Items.POISONOUS_POTATO);
     }
 
-    // WALKA Z CRITAMI
-
-    private void fight(Minecraft client, LocalPlayer player) {
-        selectWeapon(player);
-        stopMovement(client);
-        player.setSprinting(false);
-        aimAt(player, target.position().add(0.0, target.getBbHeight() * 0.55, 0.0));
-
-        client.options.keyJump.setDown(false);
-
-        if (player.getAttackStrengthScale(0.5F) < 0.95F) {
-            return;
-        }
-
-        boolean canJump = !player.isInWater() && !player.onClimbable()
-                && passable(client.level, player.blockPosition().above(2));
-
-        if (canJump && player.onGround()) {
-            client.options.keyJump.setDown(true);
-            return;
-        }
-
-        // Crit: atak podczas spadania
-        if (!canJump || player.getDeltaMovement().y < -0.08) {
-            client.gameMode.attack(player, target);
-            player.swing(InteractionHand.MAIN_HAND,
-                    player.getMainHandItem().getAttackAnimation(), false);
-        }
-    }
-
     private static void selectWeapon(LocalPlayer player) {
         for (String type : new String[] {"_sword", "_axe"}) {
             for (int slot = 0; slot < 9; slot++) {
@@ -231,7 +227,6 @@ public final class AutoMobKillerClient implements ClientModInitializer {
 
             if (found == null) {
                 path.clear();
-                // Pomin moba dopiero po kilku nieudanych probach
                 if (++failedPaths >= 6) {
                     ignored.put(target.getId(), ticks + 100);
                     target = null;
@@ -260,7 +255,6 @@ public final class AutoMobKillerClient implements ClientModInitializer {
             pathIndex++;
         }
 
-        // Koniec trasy: podejdz prosto do moba
         Vec3 destination = pathIndex < path.size()
                 ? Vec3.atBottomCenterOf(path.get(pathIndex))
                 : target.position();
@@ -326,12 +320,10 @@ public final class AutoMobKillerClient implements ClientModInitializer {
             return side;
         }
 
-        // Wejscie o jeden blok w gore
         if (passable(level, from.above(2)) && standable(level, side.above())) {
             return side.above();
         }
 
-        // Zejscie maksymalnie o trzy bloki
         if (passable(level, side) && passable(level, side.above())) {
             for (int drop = 1; drop <= 3; drop++) {
                 BlockPos lower = side.below(drop);
@@ -359,7 +351,6 @@ public final class AutoMobKillerClient implements ClientModInitializer {
         BlockState floor = level.getBlockState(pos.below());
         VoxelShape shape = floor.getCollisionShape(level, pos.below());
 
-        // Ploty i murki maja wysokosc 1.5 bloku
         return !shape.isEmpty()
                 && shape.max(Direction.Axis.Y) <= 1.0
                 && !floor.is(Blocks.MAGMA_BLOCK)
