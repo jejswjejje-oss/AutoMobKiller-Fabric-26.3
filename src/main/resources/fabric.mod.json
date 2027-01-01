@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "automobkiller",
+  "version": "${version}",
+  "name": "AutoMobKiller",
+  "description": "Client-side mob hunting and eating assistant.",
+  "authors": ["You"],
+  "environment": "client",
+  "entrypoints": { "client": ["pl.automobkiller.AutoMobKillerClient"] },
+  "depends": {
+    "fabricloader": ">=0.19.5",
+    "minecraft": "26.3",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}
