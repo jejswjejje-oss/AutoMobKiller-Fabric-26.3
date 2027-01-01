@@ -5,7 +5,7 @@ import com.mojang.blaze3d.platform.InputConstants;
 
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
-import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+import net.fabricmc.fabric.api.client.keybinding.v1.KeyMappingHelper;
 
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
@@ -39,8 +39,6 @@ public final class AutoMobKillerClient implements ClientModInitializer {
     private boolean enabled = false;
     private boolean eating = false;
 
-    private int tickCounter = 0;
-
     private LivingEntity target = null;
 
     @Override
@@ -60,22 +58,22 @@ public final class AutoMobKillerClient implements ClientModInitializer {
 
     private void tick(Minecraft client) {
 
-        // WŁĄCZANIE I WYŁĄCZANIE KLAWISZEM P
+        // KLAWISZ P - WLACZANIE I WYLACZANIE
 
         while (toggleKey.consumeClick()) {
 
             enabled = !enabled;
-
             target = null;
 
             releaseControls(client);
 
             if (client.player != null) {
-                client.player.sendSystemMessage(
+                client.gui.hud.setOverlayMessage(
                         Component.literal(
                                 "AutoMobKiller: " +
                                 (enabled ? "WLACZONY" : "WYLACZONY")
-                        )
+                        ),
+                        true
                 );
             }
         }
@@ -83,12 +81,10 @@ public final class AutoMobKillerClient implements ClientModInitializer {
         if (!enabled ||
                 client.player == null ||
                 client.level == null ||
-                client.gameMode == null) {
+                client.gameMode == null ||
+                client.gui.screen() != null) {
 
-            if (!enabled) {
-                releaseControls(client);
-            }
-
+            releaseControls(client);
             return;
         }
 
@@ -105,7 +101,6 @@ public final class AutoMobKillerClient implements ClientModInitializer {
 
         if (player.getFoodData().getFoodLevel() <= EAT_AT_OR_BELOW
                 && held.has(DataComponents.CONSUMABLE)) {
-
             eating = true;
         }
 
@@ -117,13 +112,13 @@ public final class AutoMobKillerClient implements ClientModInitializer {
                     || player.getFoodData().getFoodLevel() >= 20) {
 
                 eating = false;
-
                 client.options.keyUse.setDown(false);
 
             } else {
 
                 stopMovement(client);
 
+                client.options.keyAttack.setDown(false);
                 client.options.keyUse.setDown(true);
 
                 return;
@@ -132,7 +127,7 @@ public final class AutoMobKillerClient implements ClientModInitializer {
 
         client.options.keyUse.setDown(false);
 
-        // WYSZUKIWANIE NAJBLIŻSZEGO MOBA
+        // SZUKANIE MOBA
 
         if (target == null ||
                 !target.isAlive() ||
@@ -149,24 +144,23 @@ public final class AutoMobKillerClient implements ClientModInitializer {
                     .orElse(null);
         }
 
-        // JEŻELI NIE MA MOBÓW
-
         if (target == null) {
-
             stopMovement(client);
-
+            client.options.keyAttack.setDown(false);
             return;
         }
 
-        // OBRACANIE POSTACI W STRONĘ MOBA
+        // CELOWANIE W KLATKE PIERSIOWA
 
         aimAt(player, target);
 
         double distance = player.distanceTo(target);
 
-        // AUTOMATYCZNE CHODZENIE DO MOBA
+        // CHODZENIE DO MOBA
 
         if (distance > ATTACK_RANGE) {
+
+            client.options.keyAttack.setDown(false);
 
             client.options.keyUp.setDown(true);
             client.options.keyDown.setDown(false);
@@ -178,33 +172,30 @@ public final class AutoMobKillerClient implements ClientModInitializer {
 
         } else {
 
-            // ZATRZYMANIE PRZED ATAKIEM
-
             stopMovement(client);
 
-            // AUTOMATYCZNE ATAKOWANIE
+            // PRZYTRZYMANIE LEWEGO PRZYCISKU MYSZY
 
-            tickCounter++;
-
-            if (tickCounter >= 3 &&
-                    player.getAttackStrengthScale(0.5F) >= 1.0F) {
-
-                client.gameMode.attack(player, target);
-
-                tickCounter = 0;
-            }
+            client.options.keyAttack.setDown(true);
         }
     }
 
-    // OBRACANIE POSTACI
+    // CELOWANIE W KLATKE PIERSIOWA
 
     private static void aimAt(
             LivingEntity player,
             LivingEntity target
     ) {
 
-        Vec3 delta = target.getEyePosition()
-                .subtract(player.getEyePosition());
+        Vec3 chestPosition = target.position().add(
+                0.0,
+                target.getBbHeight() * 0.55,
+                0.0
+        );
+
+        Vec3 delta = chestPosition.subtract(
+                player.getEyePosition()
+        );
 
         double horizontal = Math.sqrt(
                 delta.x * delta.x + delta.z * delta.z
@@ -224,7 +215,7 @@ public final class AutoMobKillerClient implements ClientModInitializer {
         player.setXRot(pitch);
     }
 
-    // ZATRZYMYWANIE RUCHU
+    // ZATRZYMANIE RUCHU
 
     private static void stopMovement(Minecraft client) {
 
@@ -237,16 +228,15 @@ public final class AutoMobKillerClient implements ClientModInitializer {
         client.options.keySprint.setDown(false);
     }
 
-    // ZWALNIANIE WSZYSTKICH KLAWISZY
+    // ZWOLNIENIE PRZYCISKOW
 
     private void releaseControls(Minecraft client) {
 
         stopMovement(client);
 
         client.options.keyUse.setDown(false);
+        client.options.keyAttack.setDown(false);
 
         eating = false;
-
-        tickCounter = 0;
     }
 }
