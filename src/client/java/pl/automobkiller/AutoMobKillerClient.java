@@ -14,6 +14,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.item.ItemStack;
@@ -29,26 +30,33 @@ import java.util.*;
 
 public final class AutoMobKillerClient implements ClientModInitializer {
 
-    private static final double SEARCH_RANGE = 16.0;
+    private static final double SEARCH_RANGE = 48.0;
     private static final double ATTACK_RANGE = 2.9;
+    private static final float HEAL_AT = 12.0F;      // 6 serc
+    private static final float FIGHT_FROM = 16.0F;   // 8 serc
     private static final int EAT_AT_OR_BELOW = 14;
-    private static final int MAX_NODES = 3000;
+    private static final int MAX_NODES = 5000;
 
     private static final KeyMapping.Category CATEGORY = KeyMapping.Category.register(
             Identifier.fromNamespaceAndPath("automobkiller", "main"));
 
+    private final Random random = new Random();
+    private final Map<Integer, Integer> ignored = new HashMap<>();
+
     private KeyMapping toggleKey;
     private boolean enabled;
     private boolean eating;
+    private boolean healing;
     private Mob target;
+    private BlockPos wanderGoal;
+    private BlockPos fleeGoal;
     private List<BlockPos> path = new ArrayList<>();
     private int pathIndex;
     private int repathTimer;
-    private int failedPaths;
     private int ticks;
     private int lastClickTick;
-    private int attacks;
-    private final Map<Integer, Integer> ignored = new HashMap<>();
+    private int stuckTicks;
+    private Vec3 stuckPos = Vec3.ZERO;
 
     private record Node(BlockPos pos, int cost, double score) {}
 
@@ -92,23 +100,51 @@ public final class AutoMobKillerClient implements ClientModInitializer {
             return;
         }
 
-        if (handleEating(client, player)) {
+        Level level = client.level;
+
+        if (player.getHealth() <= HEAL_AT && !healing) {
+            healing = true;
+            target = null;
+            wanderGoal = null;
+            clearPath();
+            message(client, "Malo zycia: lecze sie");
+        } else if (healing && player.getHealth() >= FIGHT_FROM) {
+            healing = false;
+            fleeGoal = null;
+            clearPath();
+        }
+
+        boolean busyEating = handleEating(client, player);
+
+        if (healing) {
+            flee(client, player, level);
+            return;
+        }
+
+        if (busyEating) {
+            stopMovement(client);
+            client.options.keyJump.setDown(false);
             return;
         }
 
         triggerBot(client, player);
 
-        Level level = client.level;
+        if (target != null && (!target.isAlive()
+                || target.distanceTo(player) > SEARCH_RANGE + 4)) {
+            target = null;
+            clearPath();
+        }
 
-        if (target == null || !target.isAlive() || target.distanceTo(player) > SEARCH_RANGE + 4) {
+        if (target == null && ticks % 10 == 0) {
             target = findTarget(level, player);
-            path.clear();
-            repathTimer = 0;
-            failedPaths = 0;
+            if (target != null) {
+                wanderGoal = null;
+                clearPath();
+            }
         }
 
         if (target == null) {
-            releaseControls(client);
+            wander(client, player, level);
             return;
         }
 
@@ -116,19 +152,20 @@ public final class AutoMobKillerClient implements ClientModInitializer {
                 .distanceToSqr(player.getEyePosition()) <= ATTACK_RANGE * ATTACK_RANGE;
 
         if (inReach && player.hasLineOfSight(target)) {
-            failedPaths = 0;
-            repathTimer = 0;
-            path.clear();
+            clearPath();
             stopMovement(client);
             client.options.keyJump.setDown(false);
             selectWeapon(player);
             aimAt(player, target.position().add(0.0, target.getBbHeight() * 0.55, 0.0));
-        } else {
-            walk(client, player, level);
+        } else if (!navigate(client, player, level, target.blockPosition(),
+                player.distanceTo(target) > 6.0)) {
+            ignored.put(target.getId(), ticks + 200);
+            target = null;
+            clearPath();
         }
     }
 
-    // TRIGGERBOT: naciska klawisz ataku, gdy celownik jest na mobie
+    // TRIGGERBOT
 
     private void triggerBot(Minecraft client, LocalPlayer player) {
         if (!(client.hitResult instanceof EntityHitResult hit)
@@ -145,7 +182,6 @@ public final class AutoMobKillerClient implements ClientModInitializer {
 
         KeyMapping.click(KeyMappingHelper.getBoundKeyOf(client.options.keyAttack));
         lastClickTick = ticks;
-        message(client, "Atak #" + (++attacks));
     }
 
     private Mob findTarget(Level level, LocalPlayer player) {
@@ -163,33 +199,130 @@ public final class AutoMobKillerClient implements ClientModInitializer {
                 .orElse(null);
     }
 
-    // JEDZENIE Z HOTBARU
+    // SZUKANIE MOBOW PO MAPIE
 
-    private boolean handleEating(Minecraft client, LocalPlayer player) {
-        int food = player.getFoodData().getFoodLevel();
+    private void wander(Minecraft client, LocalPlayer player, Level level) {
+        if (wanderGoal == null
+                || wanderGoal.distManhattan(player.blockPosition()) <= 3) {
+            double angle = Math.toRadians(player.getYRot() + random.nextInt(181) - 90);
+            wanderGoal = ground(level, player, angle, 16 + random.nextInt(17));
+            clearPath();
 
-        if (eating && (food >= 18 || !isFood(player.getMainHandItem()))) {
-            eating = false;
-            client.options.keyUse.setDown(false);
+            if (wanderGoal == null) {
+                // Brak miejsca w tym kierunku: obroc sie i sprobuj ponownie
+                stopMovement(client);
+                player.setYRot(player.getYRot() + 70.0F);
+                return;
+            }
         }
 
-        if (!eating && food <= EAT_AT_OR_BELOW) {
-            for (int slot = 0; slot < 9; slot++) {
-                if (isFood(player.getInventory().getItem(slot))) {
-                    player.getInventory().setSelectedSlot(slot);
-                    eating = true;
+        if (!navigate(client, player, level, wanderGoal, false)) {
+            wanderGoal = null;
+            player.setYRot(player.getYRot() + 120.0F);
+            clearPath();
+        }
+    }
+
+    // UCIECZKA PODCZAS LECZENIA
+
+    private void flee(Minecraft client, LocalPlayer player, Level level) {
+        Mob threat = level.getEntitiesOfClass(
+                        Mob.class,
+                        player.getBoundingBox().inflate(12.0),
+                        mob -> mob.isAlive() && mob instanceof Enemy)
+                .stream()
+                .min(Comparator.comparingDouble(player::distanceTo))
+                .orElse(null);
+
+        if (threat == null) {
+            fleeGoal = null;
+            stopMovement(client);
+            client.options.keyJump.setDown(false);
+            return;
+        }
+
+        if (fleeGoal == null || fleeGoal.distManhattan(player.blockPosition()) <= 3
+                || ticks % 20 == 0) {
+            double away = Math.atan2(player.getZ() - threat.getZ(),
+                    player.getX() - threat.getX()) - Math.PI / 2;
+            fleeGoal = null;
+
+            for (int turn : new int[] {0, 45, -45, 90, -90}) {
+                fleeGoal = ground(level, player, away + Math.toRadians(turn), 12);
+                if (fleeGoal != null) {
                     break;
                 }
             }
         }
 
-        if (eating) {
+        if (fleeGoal == null || !navigate(client, player, level, fleeGoal, true)) {
+            fleeGoal = null;
             stopMovement(client);
-            client.options.keyJump.setDown(false);
+        }
+    }
+
+    // Punkt na ziemi w podanym kierunku (kat jak yaw gracza)
+    private static BlockPos ground(Level level, LocalPlayer player, double angle, int distance) {
+        int x = (int) Math.floor(player.getX() - Math.sin(angle) * distance);
+        int z = (int) Math.floor(player.getZ() + Math.cos(angle) * distance);
+        int y = player.blockPosition().getY();
+
+        for (int offset = 6; offset >= -8; offset--) {
+            BlockPos pos = new BlockPos(x, y + offset, z);
+            if (standable(level, pos)) {
+                return pos;
+            }
+        }
+        return null;
+    }
+
+    // JEDZENIE Z HOTBARU
+
+    private boolean handleEating(Minecraft client, LocalPlayer player) {
+        int food = player.getFoodData().getFoodLevel();
+        ItemStack held = player.getMainHandItem();
+
+        if (eating && (!isFood(held)
+                || (!healing && food >= 18)
+                || (food >= 20 && !isGoldenApple(held)))) {
+            eating = false;
+            client.options.keyUse.setDown(false);
+        }
+
+        if (!eating) {
+            int slot = -1;
+
+            if (healing && !player.hasEffect(MobEffects.REGENERATION)) {
+                slot = findSlot(player, true);
+            }
+            if (slot < 0 && (food <= EAT_AT_OR_BELOW || (healing && food < 20))) {
+                slot = findSlot(player, false);
+            }
+            if (slot >= 0) {
+                player.getInventory().setSelectedSlot(slot);
+                eating = true;
+            }
+        }
+
+        if (eating) {
             client.options.keyUse.setDown(true);
         }
 
         return eating;
+    }
+
+    private static int findSlot(LocalPlayer player, boolean goldenOnly) {
+        for (int slot = 0; slot < 9; slot++) {
+            ItemStack stack = player.getInventory().getItem(slot);
+            if (goldenOnly ? isGoldenApple(stack) : isFood(stack) && !isGoldenApple(stack)) {
+                return slot;
+            }
+        }
+        return -1;
+    }
+
+    private static boolean isGoldenApple(ItemStack stack) {
+        return stack.is(Items.GOLDEN_APPLE) || stack.is(Items.ENCHANTED_GOLDEN_APPLE);
     }
 
     private static boolean isFood(ItemStack stack) {
@@ -213,35 +346,25 @@ public final class AutoMobKillerClient implements ClientModInitializer {
         }
     }
 
-    // CHODZENIE PO WYZNACZONEJ TRASIE
+    // CHODZENIE. Zwraca false, gdy nie da sie dojsc
 
-    private void walk(Minecraft client, LocalPlayer player, Level level) {
-        boolean stable = player.onGround() || player.isInWater();
-
-        if (--repathTimer <= 0 && stable) {
-            List<BlockPos> found = findPath(level,
-                    BlockPos.containing(player.getX(), player.getY() + 0.5, player.getZ()),
-                    target.blockPosition());
-            pathIndex = 0;
-            repathTimer = 10;
-
-            if (found == null) {
-                path.clear();
-                if (++failedPaths >= 6) {
-                    ignored.put(target.getId(), ticks + 100);
-                    target = null;
-                    failedPaths = 0;
-                }
-            } else {
-                path = found;
-                failedPaths = 0;
+    private boolean navigate(Minecraft client, LocalPlayer player, Level level,
+                             BlockPos goal, boolean sprint) {
+        if (++stuckTicks >= 60) {
+            boolean stuck = player.position().distanceToSqr(stuckPos) < 1.0;
+            stuckTicks = 0;
+            stuckPos = player.position();
+            if (stuck) {
+                return false;
             }
         }
 
-        if (target == null || failedPaths > 0) {
-            stopMovement(client);
-            client.options.keyJump.setDown(false);
-            return;
+        if (--repathTimer <= 0 && (player.onGround() || player.isInWater())) {
+            path = findPath(level,
+                    BlockPos.containing(player.getX(), player.getY() + 0.5, player.getZ()),
+                    goal);
+            pathIndex = 0;
+            repathTimer = 20;
         }
 
         while (pathIndex < path.size()) {
@@ -255,19 +378,22 @@ public final class AutoMobKillerClient implements ClientModInitializer {
             pathIndex++;
         }
 
-        Vec3 destination = pathIndex < path.size()
-                ? Vec3.atBottomCenterOf(path.get(pathIndex))
-                : target.position();
+        if (pathIndex >= path.size()) {
+            stopMovement(client);
+            client.options.keyJump.setDown(false);
+            return goal.distManhattan(player.blockPosition()) <= 3 || repathTimer > 0;
+        }
 
-        aimAt(player, new Vec3(destination.x, player.getEyeY(), destination.z));
+        Vec3 next = Vec3.atBottomCenterOf(path.get(pathIndex));
+        aimAt(player, new Vec3(next.x, player.getEyeY(), next.z));
 
         client.options.keyUp.setDown(true);
-        client.options.keySprint.setDown(player.distanceTo(target) > 6.0);
-        client.options.keyJump.setDown(
-                player.isInWater() || destination.y > player.getY() + 0.5);
+        client.options.keySprint.setDown(sprint);
+        client.options.keyJump.setDown(player.isInWater() || next.y > player.getY() + 0.5);
+        return true;
     }
 
-    // A*
+    // A*. Dla dalekich celow zwraca trase do najblizszego znalezionego punktu
 
     private static List<BlockPos> findPath(Level level, BlockPos start, BlockPos goal) {
         PriorityQueue<Node> open = new PriorityQueue<>(Comparator.comparingDouble(Node::score));
@@ -276,6 +402,7 @@ public final class AutoMobKillerClient implements ClientModInitializer {
 
         open.add(new Node(start, 0, start.distManhattan(goal)));
         costs.put(start, 0);
+        BlockPos best = start;
         int visited = 0;
 
         while (!open.isEmpty() && visited++ < MAX_NODES) {
@@ -286,13 +413,12 @@ public final class AutoMobKillerClient implements ClientModInitializer {
                 continue;
             }
 
+            if (current.distManhattan(goal) < best.distManhattan(goal)) {
+                best = current;
+            }
+
             if (current.distManhattan(goal) <= 2) {
-                List<BlockPos> result = new ArrayList<>();
-                for (BlockPos p = current; !p.equals(start); p = parents.get(p)) {
-                    result.add(p);
-                }
-                Collections.reverse(result);
-                return result;
+                break;
             }
 
             for (Direction direction : Direction.Plane.HORIZONTAL) {
@@ -310,7 +436,12 @@ public final class AutoMobKillerClient implements ClientModInitializer {
             }
         }
 
-        return null;
+        List<BlockPos> result = new ArrayList<>();
+        for (BlockPos p = best; !p.equals(start); p = parents.get(p)) {
+            result.add(p);
+        }
+        Collections.reverse(result);
+        return result;
     }
 
     private static BlockPos neighbor(Level level, BlockPos from, Direction direction) {
@@ -380,14 +511,21 @@ public final class AutoMobKillerClient implements ClientModInitializer {
         }
     }
 
+    private void clearPath() {
+        path.clear();
+        pathIndex = 0;
+        repathTimer = 0;
+        stuckTicks = 0;
+    }
+
     private void reset() {
         target = null;
-        path.clear();
-        ignored.clear();
-        repathTimer = 0;
-        failedPaths = 0;
-        attacks = 0;
+        wanderGoal = null;
+        fleeGoal = null;
+        healing = false;
         eating = false;
+        ignored.clear();
+        clearPath();
     }
 
     private static void stopMovement(Minecraft client) {
