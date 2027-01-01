@@ -44,6 +44,7 @@ public final class AutoMobKillerClient implements ClientModInitializer {
     private List<BlockPos> path = new ArrayList<>();
     private int pathIndex;
     private int repathTimer;
+    private int failedPaths;
     private int ticks;
     private final Map<Integer, Integer> ignored = new HashMap<>();
 
@@ -100,6 +101,7 @@ public final class AutoMobKillerClient implements ClientModInitializer {
             target = findTarget(level, player);
             path.clear();
             repathTimer = 0;
+            failedPaths = 0;
         }
 
         if (target == null) {
@@ -111,6 +113,9 @@ public final class AutoMobKillerClient implements ClientModInitializer {
                 .distanceToSqr(player.getEyePosition()) <= ATTACK_RANGE * ATTACK_RANGE;
 
         if (inReach && player.hasLineOfSight(target)) {
+            failedPaths = 0;
+            repathTimer = 0;
+            path.clear();
             fight(client, player);
         } else {
             walk(client, player, level);
@@ -218,19 +223,30 @@ public final class AutoMobKillerClient implements ClientModInitializer {
         boolean stable = player.onGround() || player.isInWater();
 
         if (--repathTimer <= 0 && stable) {
-            path = findPath(level,
+            List<BlockPos> found = findPath(level,
                     BlockPos.containing(player.getX(), player.getY() + 0.5, player.getZ()),
                     target.blockPosition());
             pathIndex = 0;
-            repathTimer = 20;
+            repathTimer = 10;
 
-            if (path.isEmpty()) {
-                // Brak drogi: pomin tego moba na 10 sekund
-                ignored.put(target.getId(), ticks + 200);
-                target = null;
-                releaseControls(client);
-                return;
+            if (found == null) {
+                path.clear();
+                // Pomin moba dopiero po kilku nieudanych probach
+                if (++failedPaths >= 6) {
+                    ignored.put(target.getId(), ticks + 100);
+                    target = null;
+                    failedPaths = 0;
+                }
+            } else {
+                path = found;
+                failedPaths = 0;
             }
+        }
+
+        if (target == null || failedPaths > 0) {
+            stopMovement(client);
+            client.options.keyJump.setDown(false);
+            return;
         }
 
         while (pathIndex < path.size()) {
@@ -244,19 +260,17 @@ public final class AutoMobKillerClient implements ClientModInitializer {
             pathIndex++;
         }
 
-        if (pathIndex >= path.size()) {
-            stopMovement(client);
-            repathTimer = 0;
-            return;
-        }
+        // Koniec trasy: podejdz prosto do moba
+        Vec3 destination = pathIndex < path.size()
+                ? Vec3.atBottomCenterOf(path.get(pathIndex))
+                : target.position();
 
-        BlockPos next = path.get(pathIndex);
-        aimAt(player, new Vec3(next.getX() + 0.5, player.getEyeY(), next.getZ() + 0.5));
+        aimAt(player, new Vec3(destination.x, player.getEyeY(), destination.z));
 
         client.options.keyUp.setDown(true);
         client.options.keySprint.setDown(player.distanceTo(target) > 6.0);
         client.options.keyJump.setDown(
-                player.isInWater() || next.getY() > player.getY() + 0.5);
+                player.isInWater() || destination.y > player.getY() + 0.5);
     }
 
     // A*
@@ -302,7 +316,7 @@ public final class AutoMobKillerClient implements ClientModInitializer {
             }
         }
 
-        return new ArrayList<>();
+        return null;
     }
 
     private static BlockPos neighbor(Level level, BlockPos from, Direction direction) {
@@ -380,6 +394,7 @@ public final class AutoMobKillerClient implements ClientModInitializer {
         path.clear();
         ignored.clear();
         repathTimer = 0;
+        failedPaths = 0;
         eating = false;
     }
 
