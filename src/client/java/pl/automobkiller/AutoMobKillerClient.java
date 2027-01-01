@@ -14,6 +14,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
+import net.minecraft.util.Mth;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.monster.Enemy;
@@ -55,6 +56,7 @@ public final class AutoMobKillerClient implements ClientModInitializer {
     private int repathTimer;
     private int ticks;
     private int lastClickTick;
+    private int eatCooldownTicks;
     private int stuckTicks;
     private Vec3 stuckPos = Vec3.ZERO;
 
@@ -73,6 +75,9 @@ public final class AutoMobKillerClient implements ClientModInitializer {
 
     private void tick(Minecraft client) {
         ticks++;
+        if (eatCooldownTicks > 0) {
+            eatCooldownTicks--;
+        }
 
         while (toggleKey.consumeClick()) {
             enabled = !enabled;
@@ -86,7 +91,6 @@ public final class AutoMobKillerClient implements ClientModInitializer {
         }
 
         LocalPlayer player = client.player;
-
         if (player == null || client.level == null || client.gameMode == null
                 || player.isDeadOrDying()) {
             enabled = false;
@@ -95,7 +99,7 @@ public final class AutoMobKillerClient implements ClientModInitializer {
             return;
         }
 
-        if (client.gui.screen() != null) {
+        if (client.screen != null) {
             releaseControls(client);
             return;
         }
@@ -116,14 +120,14 @@ public final class AutoMobKillerClient implements ClientModInitializer {
 
         boolean busyEating = handleEating(client, player);
 
-        if (healing) {
-            flee(client, player, level);
-            return;
-        }
-
         if (busyEating) {
             stopMovement(client);
             client.options.keyJump.setDown(false);
+            return;
+        }
+
+        if (healing) {
+            flee(client, player, level);
             return;
         }
 
@@ -156,7 +160,7 @@ public final class AutoMobKillerClient implements ClientModInitializer {
             stopMovement(client);
             client.options.keyJump.setDown(false);
             selectWeapon(player);
-            aimAt(player, target.position().add(0.0, target.getBbHeight() * 0.55, 0.0));
+            aimAt(client, player, target.position().add(0.0, target.getBbHeight() * 0.55, 0.0));
         } else if (!navigate(client, player, level, target.blockPosition(),
                 player.distanceTo(target) > 6.0)) {
             ignored.put(target.getId(), ticks + 200);
@@ -168,6 +172,9 @@ public final class AutoMobKillerClient implements ClientModInitializer {
     // TRIGGERBOT
 
     private void triggerBot(Minecraft client, LocalPlayer player) {
+        if (player.isUsingItem()) {
+            return;
+        }
         if (!(client.hitResult instanceof EntityHitResult hit)
                 || !(hit.getEntity() instanceof Mob mob)
                 || !(mob instanceof Enemy)
@@ -176,7 +183,7 @@ public final class AutoMobKillerClient implements ClientModInitializer {
             return;
         }
 
-        if (player.getAttackStrengthScale(0.0F) < 1.0F || ticks - lastClickTick < 3) {
+        if (player.getAttackStrengthScale(0.0F) < 0.95F || ticks - lastClickTick < 3) {
             return;
         }
 
@@ -209,16 +216,14 @@ public final class AutoMobKillerClient implements ClientModInitializer {
             clearPath();
 
             if (wanderGoal == null) {
-                // Brak miejsca w tym kierunku: obroc sie i sprobuj ponownie
                 stopMovement(client);
-                player.setYRot(player.getYRot() + 70.0F);
+                player.setYRot(player.getYRot() + 35.0F);
                 return;
             }
         }
 
         if (!navigate(client, player, level, wanderGoal, false)) {
             wanderGoal = null;
-            player.setYRot(player.getYRot() + 120.0F);
             clearPath();
         }
     }
@@ -229,7 +234,7 @@ public final class AutoMobKillerClient implements ClientModInitializer {
         Mob threat = level.getEntitiesOfClass(
                         Mob.class,
                         player.getBoundingBox().inflate(12.0),
-                        mob -> mob.isAlive() && mob instanceof Enemy)
+                        mob -> mob.isAlive() && mob instanceof Enemy && !mob.isAlliedTo(player))
                 .stream()
                 .min(Comparator.comparingDouble(player::distanceTo))
                 .orElse(null);
@@ -261,7 +266,6 @@ public final class AutoMobKillerClient implements ClientModInitializer {
         }
     }
 
-    // Punkt na ziemi w podanym kierunku (kat jak yaw gracza)
     private static BlockPos ground(Level level, LocalPlayer player, double angle, int distance) {
         int x = (int) Math.floor(player.getX() - Math.sin(angle) * distance);
         int z = (int) Math.floor(player.getZ() + Math.cos(angle) * distance);
@@ -282,33 +286,48 @@ public final class AutoMobKillerClient implements ClientModInitializer {
         int food = player.getFoodData().getFoodLevel();
         ItemStack held = player.getMainHandItem();
 
-        if (eating && (!isFood(held)
-                || (!healing && food >= 18)
-                || (food >= 20 && !isGoldenApple(held)))) {
-            eating = false;
-            client.options.keyUse.setDown(false);
-        }
-
-        if (!eating) {
-            int slot = -1;
-
-            if (healing && !player.hasEffect(MobEffects.REGENERATION)) {
-                slot = findSlot(player, true);
-            }
-            if (slot < 0 && (food <= EAT_AT_OR_BELOW || (healing && food < 20))) {
-                slot = findSlot(player, false);
-            }
-            if (slot >= 0) {
-                player.getInventory().setSelectedSlot(slot);
-                eating = true;
-            }
-        }
-
         if (eating) {
+            boolean done = !isFood(held)
+                    || (!healing && food >= 18)
+                    || (food >= 20 && !isGoldenApple(held));
+
+            if (done) {
+                eating = false;
+                eatCooldownTicks = 6;
+                client.options.keyUse.setDown(false);
+                return false;
+            }
+
             client.options.keyUse.setDown(true);
+            return true;
         }
 
-        return eating;
+        if (eatCooldownTicks > 0 || player.isUsingItem()) {
+            return false;
+        }
+
+        int slot = -1;
+        if (healing && !player.hasEffect(MobEffects.REGENERATION)) {
+            slot = findSlot(player, true);
+        }
+        if (slot < 0 && (food <= EAT_AT_OR_BELOW || (healing && food < 20))) {
+            slot = findSlot(player, false);
+        }
+
+        if (slot >= 0) {
+            selectSlot(player, slot);
+            eating = true;
+            client.options.keyUse.setDown(true);
+            return true;
+        }
+
+        return false;
+    }
+
+    private static void selectSlot(LocalPlayer player, int slot) {
+        if (player.getInventory().getSelectedSlot() != slot) {
+            player.getInventory().setSelectedSlot(slot);
+        }
     }
 
     private static int findSlot(LocalPlayer player, boolean goldenOnly) {
@@ -335,11 +354,14 @@ public final class AutoMobKillerClient implements ClientModInitializer {
     }
 
     private static void selectWeapon(LocalPlayer player) {
+        if (player.isUsingItem()) {
+            return;
+        }
         for (String type : new String[] {"_sword", "_axe"}) {
             for (int slot = 0; slot < 9; slot++) {
                 String id = player.getInventory().getItem(slot).getItem().getDescriptionId();
                 if (id.endsWith(type)) {
-                    player.getInventory().setSelectedSlot(slot);
+                    selectSlot(player, slot);
                     return;
                 }
             }
@@ -372,7 +394,7 @@ public final class AutoMobKillerClient implements ClientModInitializer {
             double dx = next.getX() + 0.5 - player.getX();
             double dz = next.getZ() + 0.5 - player.getZ();
 
-            if (dx * dx + dz * dz > 0.12 || Math.abs(next.getY() - player.getY()) > 1.0) {
+            if (dx * dx + dz * dz > 0.25 || Math.abs(next.getY() - player.getY()) > 1.0) {
                 break;
             }
             pathIndex++;
@@ -385,15 +407,17 @@ public final class AutoMobKillerClient implements ClientModInitializer {
         }
 
         Vec3 next = Vec3.atBottomCenterOf(path.get(pathIndex));
-        aimAt(player, new Vec3(next.x, player.getEyeY(), next.z));
+        float error = aimAt(client, player, new Vec3(next.x, player.getEyeY(), next.z));
 
-        client.options.keyUp.setDown(true);
-        client.options.keySprint.setDown(sprint);
-        client.options.keyJump.setDown(player.isInWater() || next.y > player.getY() + 0.5);
+        boolean facing = error < 45.0F;
+        client.options.keyUp.setDown(facing);
+        client.options.keySprint.setDown(facing && sprint);
+        client.options.keyJump.setDown(player.isInWater()
+                || (facing && next.y > player.getY() + 0.5));
         return true;
     }
 
-    // A*. Dla dalekich celow zwraca trase do najblizszego znalezionego punktu
+    // A*
 
     private static List<BlockPos> findPath(Level level, BlockPos start, BlockPos goal) {
         PriorityQueue<Node> open = new PriorityQueue<>(Comparator.comparingDouble(Node::score));
@@ -497,12 +521,25 @@ public final class AutoMobKillerClient implements ClientModInitializer {
                 && !state.is(Blocks.SOUL_FIRE);
     }
 
-    private static void aimAt(LocalPlayer player, Vec3 point) {
+    // Zwraca, o ile stopni w poziomie postac nie patrzy jeszcze na cel
+    private static float aimAt(Minecraft client, LocalPlayer player, Vec3 point) {
         Vec3 delta = point.subtract(player.getEyePosition());
         double horizontal = Math.sqrt(delta.x * delta.x + delta.z * delta.z);
 
-        player.setYRot((float) (Math.toDegrees(Math.atan2(delta.z, delta.x)) - 90.0));
-        player.setXRot((float) -Math.toDegrees(Math.atan2(delta.y, horizontal)));
+        float yaw = (float) (Math.toDegrees(Math.atan2(delta.z, delta.x)) - 90.0);
+        float pitch = (float) -Math.toDegrees(Math.atan2(delta.y, horizontal));
+        float yawDiff = Mth.wrapDegrees(yaw - player.getYRot());
+        float pitchDiff = pitch - player.getXRot();
+
+        float maxYaw = client.hasSingleplayerServer() ? 20.0F : 35.0F;
+        float maxPitch = client.hasSingleplayerServer() ? 10.0F : 18.0F;
+
+        float stepYaw = Mth.clamp(yawDiff * 0.45F, -maxYaw, maxYaw);
+        float stepPitch = Mth.clamp(pitchDiff * 0.35F, -maxPitch, maxPitch);
+
+        player.setYRot(player.getYRot() + stepYaw);
+        player.setXRot(Mth.clamp(player.getXRot() + stepPitch, -90.0F, 90.0F));
+        return Math.abs(yawDiff - stepYaw);
     }
 
     private static void message(Minecraft client, String text) {
@@ -524,6 +561,7 @@ public final class AutoMobKillerClient implements ClientModInitializer {
         fleeGoal = null;
         healing = false;
         eating = false;
+        eatCooldownTicks = 0;
         ignored.clear();
         clearPath();
     }
