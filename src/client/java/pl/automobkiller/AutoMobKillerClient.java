@@ -197,7 +197,8 @@ public final class AutoMobKillerClient implements ClientModInitializer {
         // Crit: atak podczas spadania
         if (!canJump || player.getDeltaMovement().y < -0.08) {
             client.gameMode.attack(player, target);
-            player.swing(InteractionHand.MAIN_HAND);
+            player.swing(InteractionHand.MAIN_HAND,
+        player.getMainHandItem().getAttackAnimation(), false);
         }
     }
 
