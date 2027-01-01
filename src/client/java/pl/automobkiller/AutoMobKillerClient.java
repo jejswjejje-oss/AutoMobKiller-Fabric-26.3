@@ -134,27 +134,30 @@ public final class AutoMobKillerClient implements ClientModInitializer {
         triggerBot(client, player);
 
         if (target != null && (!target.isAlive()
-        || target.distanceTo(player) > SEARCH_RANGE + 4)) {
-    target = null;
-    clearPath();
-}
+                || target.distanceTo(player) > SEARCH_RANGE + 4)) {
+            target = null;
+            clearPath();
+        }
 
-// Szukaj czesto, a podczas poscigu sprawdzaj, czy cos nie jest blizej
-if ((target == null && ticks % 5 == 0) || (target != null && ticks % 20 == 0)) {
-    Mob closest = findTarget(level, player);
+        // Szukaj czesto, a podczas poscigu sprawdzaj, czy cos nie jest blizej
+        if ((target == null && ticks % 5 == 0) || (target != null && ticks % 20 == 0)) {
+            Mob closest = findTarget(level, player);
 
-    if (closest != null && closest != target
-            && (target == null || score(player, closest) + 6.0 < score(player, target))) {
-        target = closest;
-        wanderGoal = null;
-        clearPath();
-    }
-}
+            if (closest != null && closest != target
+                    && (target == null
+                    || score(player, closest) + 6.0 < score(player, target))) {
+                target = closest;
+                wanderGoal = null;
+                clearPath();
+            }
+        }
 
-if (target == null) {
-    wander(client, player, level);
-    return;
-}
+        if (target == null) {
+            wander(client, player, level);
+            return;
+        }
+
+        boolean inReach = target.getBoundingBox()
                 .distanceToSqr(player.getEyePosition()) <= ATTACK_RANGE * ATTACK_RANGE;
 
         if (inReach && player.hasLineOfSight(target)) {
@@ -194,24 +197,24 @@ if (target == null) {
     }
 
     private Mob findTarget(Level level, LocalPlayer player) {
-    ignored.values().removeIf(until -> until <= ticks);
+        ignored.values().removeIf(until -> until <= ticks);
 
-    return level.getEntitiesOfClass(
-                    Mob.class,
-                    player.getBoundingBox().inflate(SEARCH_RANGE),
-                    mob -> mob.isAlive()
-                            && mob instanceof Enemy
-                            && !mob.isAlliedTo(player)
-                            && !ignored.containsKey(mob.getId()))
-            .stream()
-            .min(Comparator.comparingDouble(mob -> score(player, mob)))
-            .orElse(null);
-}
+        return level.getEntitiesOfClass(
+                        Mob.class,
+                        player.getBoundingBox().inflate(SEARCH_RANGE),
+                        mob -> mob.isAlive()
+                                && mob instanceof Enemy
+                                && !mob.isAlliedTo(player)
+                                && !ignored.containsKey(mob.getId()))
+                .stream()
+                .min(Comparator.comparingDouble(mob -> score(player, mob)))
+                .orElse(null);
+    }
 
-// Im mniej, tym lepszy cel. Roznica wysokosci liczy sie mocniej
-private static double score(LocalPlayer player, Mob mob) {
-    return player.distanceTo(mob) + 3.0 * Math.abs(mob.getY() - player.getY());
-}
+    // Im mniej, tym lepszy cel. Roznica wysokosci liczy sie mocniej
+    private static double score(LocalPlayer player, Mob mob) {
+        return player.distanceTo(mob) + 3.0 * Math.abs(mob.getY() - player.getY());
+    }
 
     // SZUKANIE MOBOW PO MAPIE
 
@@ -224,7 +227,8 @@ private static double score(LocalPlayer player, Mob mob) {
 
             if (wanderGoal == null) {
                 stopMovement(client);
-                player.setYRot(player.getYRot() + 35.0F);
+                player.setYRot(player.getYRot()
+                        + (client.hasSingleplayerServer() ? 10.0F : 70.0F));
                 return;
             }
         }
@@ -538,15 +542,18 @@ private static double score(LocalPlayer player, Mob mob) {
         float yawDiff = Mth.wrapDegrees(yaw - player.getYRot());
         float pitchDiff = pitch - player.getXRot();
 
-        float maxYaw = client.hasSingleplayerServer() ? 20.0F : 35.0F;
-        float maxPitch = client.hasSingleplayerServer() ? 10.0F : 18.0F;
+        // Plynny obrot tylko w singleplayerze
+        if (client.hasSingleplayerServer()) {
+            float stepYaw = Mth.clamp(yawDiff * 0.45F, -20.0F, 20.0F);
+            player.setYRot(player.getYRot() + stepYaw);
+            player.setXRot(player.getXRot()
+                    + Mth.clamp(pitchDiff * 0.35F, -10.0F, 10.0F));
+            return Math.abs(yawDiff - stepYaw);
+        }
 
-        float stepYaw = Mth.clamp(yawDiff * 0.45F, -maxYaw, maxYaw);
-        float stepPitch = Mth.clamp(pitchDiff * 0.35F, -maxPitch, maxPitch);
-
-        player.setYRot(player.getYRot() + stepYaw);
-        player.setXRot(Mth.clamp(player.getXRot() + stepPitch, -90.0F, 90.0F));
-        return Math.abs(yawDiff - stepYaw);
+        player.setYRot(player.getYRot() + yawDiff);
+        player.setXRot(pitch);
+        return 0.0F;
     }
 
     private static void message(Minecraft client, String text) {
