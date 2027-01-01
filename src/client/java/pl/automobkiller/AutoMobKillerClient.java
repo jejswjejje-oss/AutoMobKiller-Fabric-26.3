@@ -16,6 +16,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
@@ -63,10 +64,6 @@ public final class AutoMobKillerClient implements ClientModInitializer {
         ticks++;
 
         while (toggleKey.consumeClick()) {
-            if (!client.hasSingleplayerServer()) {
-                message(client, "AutoMobKiller dziala tylko w singleplayerze");
-                continue;
-            }
             enabled = !enabled;
             reset();
             releaseControls(client);
@@ -81,7 +78,7 @@ public final class AutoMobKillerClient implements ClientModInitializer {
         LocalPlayer player = client.player;
 
         if (player == null || client.level == null || client.gameMode == null
-                || !client.hasSingleplayerServer() || player.isDeadOrDying()) {
+                || player.isDeadOrDying()) {
             enabled = false;
             reset();
             releaseControls(client);
@@ -127,6 +124,7 @@ public final class AutoMobKillerClient implements ClientModInitializer {
                         Mob.class,
                         player.getBoundingBox().inflate(SEARCH_RANGE),
                         mob -> mob.isAlive()
+                                && mob instanceof Enemy
                                 && !mob.isAlliedTo(player)
                                 && !ignored.containsKey(mob.getId()))
                 .stream()
@@ -198,7 +196,7 @@ public final class AutoMobKillerClient implements ClientModInitializer {
         if (!canJump || player.getDeltaMovement().y < -0.08) {
             client.gameMode.attack(player, target);
             player.swing(InteractionHand.MAIN_HAND,
-        player.getMainHandItem().getAttackAnimation(), false);
+                    player.getMainHandItem().getAttackAnimation(), false);
         }
     }
 
