@@ -31,7 +31,7 @@ import java.util.*;
 
 public final class AutoMobKillerClient implements ClientModInitializer {
 
-    private static final double SEARCH_RANGE = 48.0;
+    private static final double SEARCH_RANGE = 96.0;
     private static final double ATTACK_RANGE = 2.9;
     private static final float HEAL_AT = 12.0F;      // 6 serc
     private static final float FIGHT_FROM = 16.0F;   // 8 serc
@@ -134,25 +134,27 @@ public final class AutoMobKillerClient implements ClientModInitializer {
         triggerBot(client, player);
 
         if (target != null && (!target.isAlive()
-                || target.distanceTo(player) > SEARCH_RANGE + 4)) {
-            target = null;
-            clearPath();
-        }
+        || target.distanceTo(player) > SEARCH_RANGE + 4)) {
+    target = null;
+    clearPath();
+}
 
-        if (target == null && ticks % 10 == 0) {
-            target = findTarget(level, player);
-            if (target != null) {
-                wanderGoal = null;
-                clearPath();
-            }
-        }
+// Szukaj czesto, a podczas poscigu sprawdzaj, czy cos nie jest blizej
+if ((target == null && ticks % 5 == 0) || (target != null && ticks % 20 == 0)) {
+    Mob closest = findTarget(level, player);
 
-        if (target == null) {
-            wander(client, player, level);
-            return;
-        }
+    if (closest != null && closest != target
+            && (target == null || score(player, closest) + 6.0 < score(player, target))) {
+        target = closest;
+        wanderGoal = null;
+        clearPath();
+    }
+}
 
-        boolean inReach = target.getBoundingBox()
+if (target == null) {
+    wander(client, player, level);
+    return;
+}
                 .distanceToSqr(player.getEyePosition()) <= ATTACK_RANGE * ATTACK_RANGE;
 
         if (inReach && player.hasLineOfSight(target)) {
@@ -192,19 +194,24 @@ public final class AutoMobKillerClient implements ClientModInitializer {
     }
 
     private Mob findTarget(Level level, LocalPlayer player) {
-        ignored.values().removeIf(until -> until <= ticks);
+    ignored.values().removeIf(until -> until <= ticks);
 
-        return level.getEntitiesOfClass(
-                        Mob.class,
-                        player.getBoundingBox().inflate(SEARCH_RANGE),
-                        mob -> mob.isAlive()
-                                && mob instanceof Enemy
-                                && !mob.isAlliedTo(player)
-                                && !ignored.containsKey(mob.getId()))
-                .stream()
-                .min(Comparator.comparingDouble(player::distanceTo))
-                .orElse(null);
-    }
+    return level.getEntitiesOfClass(
+                    Mob.class,
+                    player.getBoundingBox().inflate(SEARCH_RANGE),
+                    mob -> mob.isAlive()
+                            && mob instanceof Enemy
+                            && !mob.isAlliedTo(player)
+                            && !ignored.containsKey(mob.getId()))
+            .stream()
+            .min(Comparator.comparingDouble(mob -> score(player, mob)))
+            .orElse(null);
+}
+
+// Im mniej, tym lepszy cel. Roznica wysokosci liczy sie mocniej
+private static double score(LocalPlayer player, Mob mob) {
+    return player.distanceTo(mob) + 3.0 * Math.abs(mob.getY() - player.getY());
+}
 
     // SZUKANIE MOBOW PO MAPIE
 
