@@ -132,8 +132,6 @@ public final class AutoMobKillerClient implements ClientModInitializer {
             return;
         }
 
-        triggerBot(client, player);
-
         if (target != null && (!target.isAlive()
                 || target.distanceTo(player) > SEARCH_RANGE + 4)) {
             target = null;
@@ -154,6 +152,9 @@ public final class AutoMobKillerClient implements ClientModInitializer {
         }
 
         if (target == null) {
+            // Gdy nie ma automatycznie wybranego celu, triggerbot nadal
+            // może zareagować na wroga, którego gracz ma na celowniku.
+            triggerBot(client, player);
             wander(client, player, level);
             return;
         }
@@ -166,12 +167,19 @@ public final class AutoMobKillerClient implements ClientModInitializer {
             stopMovement(client);
             client.options.keyJump.setDown(false);
             selectWeapon(player);
-            aimAt(client, player, target.position().add(0.0, target.getBbHeight() * 0.55, 0.0));
-        } else if (!navigate(client, player, level, target.blockPosition(),
-                player.distanceTo(target) > 6.0)) {
-            ignored.put(target.getId(), ticks + 200);
-            target = null;
-            clearPath();
+
+            // W walce obrót jest natychmiastowy, bez wygładzania i losowego szumu.
+            aimInstantly(player, target.position().add(
+                    0.0, target.getBbHeight() * 0.55, 0.0));
+            triggerBot(client, player);
+        } else {
+            if (!navigate(client, player, level, target.blockPosition(),
+                    player.distanceTo(target) > 6.0)) {
+                ignored.put(target.getId(), ticks + 200);
+                target = null;
+                clearPath();
+            }
+            triggerBot(client, player);
         }
     }
 
@@ -185,7 +193,8 @@ public final class AutoMobKillerClient implements ClientModInitializer {
                 || !(hit.getEntity() instanceof Mob mob)
                 || !(mob instanceof Enemy)
                 || !mob.isAlive()
-                || mob.isAlliedTo(player)) {
+                || mob.isAlliedTo(player)
+                || (target != null && mob != target)) {
             return;
         }
 
@@ -231,11 +240,7 @@ public final class AutoMobKillerClient implements ClientModInitializer {
 
             if (wanderGoal == null) {
                 stopMovement(client);
-                if (client.hasSingleplayerServer()) {
-                    player.setYRot(player.getYRot() + 10.0F);
-                } else {
-                    player.setYRot(player.getYRot() + 6.5F + (random.nextFloat() - 0.5F) * 3.0F);
-                }
+                player.setYRot(player.getYRot() + 5.0F);
                 return;
             }
         }
@@ -435,11 +440,13 @@ public final class AutoMobKillerClient implements ClientModInitializer {
         }
 
         Vec3 next = Vec3.atBottomCenterOf(path.get(pathIndex));
-        float error = aimAt(client, player, new Vec3(next.x, player.getEyeY(), next.z));
+        float error = turnTowardMovement(player, next);
 
-        boolean facing = error < 45.0F;
+        // Podczas chodzenia kamera obraca się płynnie. Postać idzie do przodu
+        // dopiero wtedy, gdy jest dostatecznie skierowana w stronę kolejnego węzła.
+        boolean facing = error < 32.0F;
         client.options.keyUp.setDown(facing);
-        client.options.keySprint.setDown(facing && sprint);
+        client.options.keySprint.setDown(facing && sprint && error < 12.0F);
         client.options.keyJump.setDown(player.isInWater()
                 || (facing && next.y > player.getY() + 0.5));
         return true;
@@ -549,41 +556,31 @@ public final class AutoMobKillerClient implements ClientModInitializer {
                 && !state.is(Blocks.SOUL_FIRE);
     }
 
-    // Zwraca, o ile stopni w poziomie postac nie patrzy jeszcze na cel
-    private float aimAt(Minecraft client, LocalPlayer player, Vec3 point) {
+    // Plynny obrot podczas zwyklego chodzenia: bez szumu i bez zmiany pitch.
+    // Zwraca pozostaly kat do kierunku kolejnego punktu sciezki.
+    private static float turnTowardMovement(LocalPlayer player, Vec3 point) {
+        double dx = point.x - player.getX();
+        double dz = point.z - player.getZ();
+        float targetYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
+        float yawDiff = Mth.wrapDegrees(targetYaw - player.getYRot());
+
+        float maxTurn = Math.abs(yawDiff) > 75.0F ? 8.0F : 5.0F;
+        float step = Mth.clamp(yawDiff, -maxTurn, maxTurn);
+        player.setYRot(player.getYRot() + step);
+
+        return Math.abs(yawDiff - step);
+    }
+
+    // Natychmiastowe ustawienie kamery na wybranym mobie podczas walki.
+    private static void aimInstantly(LocalPlayer player, Vec3 point) {
         Vec3 delta = point.subtract(player.getEyePosition());
         double horizontal = Math.sqrt(delta.x * delta.x + delta.z * delta.z);
 
         float yaw = (float) (Math.toDegrees(Math.atan2(delta.z, delta.x)) - 90.0);
         float pitch = (float) -Math.toDegrees(Math.atan2(delta.y, horizontal));
-        float yawDiff = Mth.wrapDegrees(yaw - player.getYRot());
-        float pitchDiff = Mth.clamp(pitch - player.getXRot(), -90.0F, 90.0F);
 
-        if (client.hasSingleplayerServer()) {
-            float stepYaw = Mth.clamp(yawDiff * 0.45F, -20.0F, 20.0F);
-            player.setYRot(player.getYRot() + stepYaw);
-            player.setXRot(Mth.clamp(player.getXRot()
-                    + Mth.clamp(pitchDiff * 0.35F, -10.0F, 10.0F), -90.0F, 90.0F));
-            return Math.abs(yawDiff - stepYaw);
-        }
-
-        // Multiplayer: plynny obrot z limitem predkosci i lekkim szumem
-        float factorYaw = Math.abs(yawDiff) > 45.0F ? 0.22F : 0.36F;
-        float maxStepYaw = Math.abs(yawDiff) > 90.0F ? 18.0F : 13.5F;
-        float jitterYaw = (random.nextFloat() - 0.5F) * (Math.abs(yawDiff) > 5.0F ? 1.8F : 0.35F);
-        float stepYaw = Mth.clamp(yawDiff * factorYaw + jitterYaw, -maxStepYaw, maxStepYaw);
-
-        float factorPitch = 0.28F;
-        float jitterPitch = (random.nextFloat() - 0.5F) * (Math.abs(pitchDiff) > 4.0F ? 1.1F : 0.2F);
-        float stepPitch = Mth.clamp(pitchDiff * factorPitch + jitterPitch, -7.5F, 7.5F);
-
-        float nextYaw = player.getYRot() + stepYaw;
-        float nextPitch = Mth.clamp(player.getXRot() + stepPitch, -90.0F, 90.0F);
-
-        player.setYRot(nextYaw);
-        player.setXRot(nextPitch);
-
-        return Math.abs(Mth.wrapDegrees(yaw - nextYaw));
+        player.setYRot(yaw);
+        player.setXRot(Mth.clamp(pitch, -90.0F, 90.0F));
     }
 
     private static void message(Minecraft client, String text) {
