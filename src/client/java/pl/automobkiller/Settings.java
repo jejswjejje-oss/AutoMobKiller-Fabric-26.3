@@ -10,6 +10,7 @@ final class Settings {
 
     static int healHearts, fightHearts, eatAt, searchRange;
     static boolean autoEat, retreat, hostileOnly, creepers, wander, sprint, smoothCamera;
+    static boolean targetEsp, targetHealth, distanceDisplay, mobMemory, smartCombat;
 
     private static final Path FILE =
             FabricLoader.getInstance().getConfigDir().resolve("automobkiller.properties");
@@ -30,6 +31,11 @@ final class Settings {
         wander = true;
         sprint = true;
         smoothCamera = true;
+        targetEsp = true;
+        targetHealth = true;
+        distanceDisplay = true;
+        mobMemory = true;
+        smartCombat = true;
     }
 
     static void load() {
@@ -48,6 +54,11 @@ final class Settings {
             wander = flag(p, "wander", wander);
             sprint = flag(p, "sprint", sprint);
             smoothCamera = flag(p, "smoothCamera", smoothCamera);
+            targetEsp = flag(p, "targetEsp", targetEsp);
+            targetHealth = flag(p, "targetHealth", targetHealth);
+            distanceDisplay = flag(p, "distanceDisplay", distanceDisplay);
+            mobMemory = flag(p, "mobMemory", mobMemory);
+            smartCombat = flag(p, "smartCombat", smartCombat);
         } catch (IOException | IllegalArgumentException e) {
             System.err.println("AutoMobKiller: blad odczytu ustawien: " + e);
         }
@@ -66,6 +77,11 @@ final class Settings {
         p.setProperty("wander", "" + wander);
         p.setProperty("sprint", "" + sprint);
         p.setProperty("smoothCamera", "" + smoothCamera);
+        p.setProperty("targetEsp", "" + targetEsp);
+        p.setProperty("targetHealth", "" + targetHealth);
+        p.setProperty("distanceDisplay", "" + distanceDisplay);
+        p.setProperty("mobMemory", "" + mobMemory);
+        p.setProperty("smartCombat", "" + smartCombat);
         try (Writer writer = Files.newBufferedWriter(FILE)) {
             p.store(writer, "AutoMobKiller");
         } catch (IOException e) {

@@ -39,6 +39,16 @@ final class SettingsScreen extends Screen {
                 Settings.sprint = !Settings.sprint);
         option(() -> "Plynna kamera (single): " + onOff(Settings.smoothCamera), () ->
                 Settings.smoothCamera = !Settings.smoothCamera);
+        option(() -> "Target ESP przez sciany: " + onOff(Settings.targetEsp), () ->
+                Settings.targetEsp = !Settings.targetEsp);
+        option(() -> "Target Health: " + onOff(Settings.targetHealth), () ->
+                Settings.targetHealth = !Settings.targetHealth);
+        option(() -> "Distance Display: " + onOff(Settings.distanceDisplay), () ->
+                Settings.distanceDisplay = !Settings.distanceDisplay);
+        option(() -> "Mob Memory: " + onOff(Settings.mobMemory), () ->
+                Settings.mobMemory = !Settings.mobMemory);
+        option(() -> "Smart Combat AI: " + onOff(Settings.smartCombat), () ->
+                Settings.smartCombat = !Settings.smartCombat);
 
         addRenderableWidget(Button.builder(Component.literal("Gotowe"), b -> onClose())
                 .bounds(width / 2 - 100, 30 + row * 22 + 6, 200, 20)

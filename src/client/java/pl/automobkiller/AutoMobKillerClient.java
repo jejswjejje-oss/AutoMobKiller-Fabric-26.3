@@ -27,6 +27,9 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.VoxelShape;
+import pl.automobkiller.core.MobMemory;
+import pl.automobkiller.combat.SmartCombatAI;
+import pl.automobkiller.visuals.VisualManager;
 
 import java.util.*;
 
@@ -35,11 +38,15 @@ public final class AutoMobKillerClient implements ClientModInitializer {
     private static final double ATTACK_RANGE = 2.9;
 
     private final Random random = new Random();
+    private final MobMemory mobMemory = new MobMemory();
+    private final VisualManager visuals = new VisualManager();
     private final Map<Integer, Integer> ignored = new HashMap<>();
 
     private KeyMapping toggleKey, menuKey;
     private boolean enabled, eating, healing;
     private Mob target;
+    private BlockPos memoryGoal;
+    private int memoryGoalUntil;
     private BlockPos wanderGoal, fleeGoal;
     private List<BlockPos> path = new ArrayList<>();
     private int pathIndex, repathTimer, ticks, lastClickTick, stuckTicks, fails;
@@ -87,6 +94,14 @@ public final class AutoMobKillerClient implements ClientModInitializer {
             return;
         }
         Level level = client.level;
+        if (Settings.mobMemory) {
+            List<Mob> seen = level.getEntitiesOfClass(Mob.class,
+                    player.getBoundingBox().inflate(Settings.searchRange), mob -> mob.isAlive());
+            mobMemory.observeNearby(level, seen, ticks);
+        } else {
+            mobMemory.clear();
+        }
+        visuals.tick(level, player, Settings.targetEsp, Settings.searchRange);
 
         if (!Settings.retreat) {
             healing = false;
@@ -114,12 +129,31 @@ public final class AutoMobKillerClient implements ClientModInitializer {
         updateTarget(level, player);
 
         if (target == null) {
+            if (memoryGoal != null && ticks <= memoryGoalUntil) {
+                if (memoryGoal.distManhattan(player.blockPosition()) <= 3
+                        || !navigate(client, player, level, memoryGoal, false)) {
+                    memoryGoal = null;
+                    clearPath();
+                }
+                return;
+            }
+            memoryGoal = null;
             if (Settings.wander) {
                 wander(client, player, level);
             } else {
                 releaseControls(client);
             }
             return;
+        }
+
+        if (ticks % 10 == 0 && (Settings.targetHealth || Settings.distanceDisplay)) {
+            StringBuilder status = new StringBuilder(target.getName().getString());
+            if (Settings.targetHealth) status.append(" | HP ")
+                    .append(String.format(java.util.Locale.ROOT, "%.1f/%.1f", target.getHealth(), target.getMaxHealth()));
+            if (Settings.distanceDisplay) status.append(" | ")
+                    .append(String.format(java.util.Locale.ROOT, "%.1fm", player.distanceTo(target)));
+            if (Settings.mobMemory) status.append(" | Pamiec: ").append(mobMemory.size());
+            message(client, status.toString());
         }
 
         boolean inReach = target.getBoundingBox()
@@ -148,6 +182,12 @@ public final class AutoMobKillerClient implements ClientModInitializer {
     private void updateTarget(Level level, LocalPlayer player) {
         if (target != null && (!target.isAlive() || !isValid(player, target)
                 || target.distanceTo(player) > Settings.searchRange + 16)) {
+            if (Settings.mobMemory && target.isAlive()) {
+                mobMemory.find(target.getUUID()).ifPresent(entry -> {
+                    memoryGoal = entry.lastPosition();
+                    memoryGoalUntil = ticks + 100;
+                });
+            }
             target = null;
             clearPath();
         }
@@ -160,6 +200,7 @@ public final class AutoMobKillerClient implements ClientModInitializer {
         if (closest == null || closest == target) return;
         if (target == null || closest.distanceTo(player) <= 3.5) {
             target = closest;
+            memoryGoal = null;
             wanderGoal = null;
             fails = 0;
             clearPath();
@@ -179,8 +220,9 @@ public final class AutoMobKillerClient implements ClientModInitializer {
                         player.getBoundingBox().inflate(Settings.searchRange),
                         mob -> isValid(player, mob) && !ignored.containsKey(mob.getId()))
                 .stream()
-                .min(Comparator.comparingDouble(mob ->
-                        player.distanceTo(mob) + 3.0 * Math.abs(mob.getY() - player.getY())))
+                .min(Comparator.comparingDouble(mob -> Settings.smartCombat
+                        ? SmartCombatAI.score(player, mob)
+                        : player.distanceTo(mob) + 3.0 * Math.abs(mob.getY() - player.getY())))
                 .orElse(null);
     }
 
@@ -462,7 +504,10 @@ public final class AutoMobKillerClient implements ClientModInitializer {
     }
 
     private void reset() {
+        mobMemory.clear();
         target = null;
+        memoryGoal = null;
+        memoryGoalUntil = 0;
         wanderGoal = null;
         fleeGoal = null;
         healing = false;
@@ -478,6 +523,7 @@ public final class AutoMobKillerClient implements ClientModInitializer {
     }
 
     private void releaseControls(Minecraft client) {
+        visuals.clear(client.level);
         stopMovement(client);
         client.options.keyJump.setDown(false);
         client.options.keyUse.setDown(false);
